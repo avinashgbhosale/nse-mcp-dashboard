@@ -1,0 +1,153 @@
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.mcp_client import McpClient
+
+TOOLS = [
+    {
+        "name": "moving_average",
+        "description": "SMA",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"symbol": {"type": "string"}, "days": {"type": "integer"}},
+            "required": ["symbol", "days"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "force_gc",
+        "description": "GC",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "broken",
+        "description": "always fails",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "plain",
+        "description": "text result over SSE",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": True},
+    },
+]
+
+
+class FakeMcp:
+    def __init__(self):
+        self.calls = []
+        self.down = False
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if self.down:
+            raise httpx.ConnectError("boom")
+        msg = json.loads(request.content)
+        self.calls.append(msg)
+        method, rid = msg["method"], msg.get("id")
+        if method == "initialize":
+            result = {"protocolVersion": "2025-03-26", "serverInfo": {"name": "fake"}}
+        elif method == "notifications/initialized":
+            return httpx.Response(202)
+        elif method == "tools/list":
+            result = {"tools": TOOLS}
+        elif method == "tools/call":
+            name = msg["params"]["name"]
+            if name == "broken":
+                result = {"content": [{"type": "text", "text": "NullPointerException"}], "isError": True}
+            elif name == "plain":
+                body = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "hello"}]}}
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    text=f"event: message\ndata: {json.dumps(body)}\n\n",
+                )
+            else:
+                text = json.dumps({"echo": msg["params"]["arguments"]})
+                result = {"content": [{"type": "text", "text": text}], "isError": False}
+        else:
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "nope"}})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "result": result})
+
+
+@pytest.fixture
+def fake():
+    return FakeMcp()
+
+
+@pytest.fixture
+def client(fake):
+    app.state.mcp = McpClient("http://mcp.test/mcp", transport=httpx.MockTransport(fake))
+    with TestClient(app) as c:
+        yield c
+    del app.state.mcp
+
+
+def test_health_reports_upstream_server(client):
+    body = client.get("/api/health").json()
+    assert body["status"] == "ok"
+    assert body["mcp_server"] == {"name": "fake"}
+
+
+def test_tools_hide_mutating_tools(client):
+    body = client.get("/api/tools").json()
+    names = [t["name"] for t in body["tools"]]
+    assert "moving_average" in names
+    assert "force_gc" not in names
+    assert body["count"] == len(names)
+
+
+def test_tools_list_is_cached(client, fake):
+    client.get("/api/tools")
+    client.get("/api/tools")
+    assert [c["method"] for c in fake.calls].count("tools/list") == 1
+    assert [c["method"] for c in fake.calls].count("initialize") == 1
+
+
+def test_get_tool(client):
+    assert client.get("/api/tools/moving_average").json()["input_schema"]["required"] == ["symbol", "days"]
+    assert client.get("/api/tools/nope").status_code == 404
+
+
+def test_call_tool_returns_decoded_json(client, fake):
+    r = client.post("/api/tools/moving_average", json={"symbol": "TCS", "days": 20})
+    assert r.status_code == 200
+    assert r.json() == {
+        "tool": "moving_average",
+        "arguments": {"symbol": "TCS", "days": 20},
+        "data": {"echo": {"symbol": "TCS", "days": 20}},
+    }
+    assert fake.calls[-1]["params"] == {"name": "moving_average", "arguments": {"symbol": "TCS", "days": 20}}
+
+
+def test_call_tool_rejects_bad_arguments_without_calling_upstream(client, fake):
+    r = client.post("/api/tools/moving_average", json={"symbol": "TCS", "days": "x", "extra": 1})
+    assert r.status_code == 422
+    assert len(r.json()["detail"]["errors"]) == 2
+    assert not [c for c in fake.calls if c["method"] == "tools/call"]
+
+
+def test_mutating_tool_cannot_be_called(client, fake):
+    assert client.post("/api/tools/force_gc", json={}).status_code == 404
+    assert not [c for c in fake.calls if c["method"] == "tools/call"]
+
+
+def test_tool_error_becomes_502(client):
+    r = client.post("/api/tools/broken", json={})
+    assert r.status_code == 502
+    assert "NullPointerException" in r.json()["detail"]
+
+
+def test_sse_and_plain_text_result(client):
+    assert client.post("/api/tools/plain", json={}).json()["data"] == "hello"
+
+
+def test_upstream_down_becomes_502(client, fake):
+    fake.down = True
+    assert client.get("/api/tools").status_code == 502
