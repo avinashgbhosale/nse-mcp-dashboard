@@ -16,10 +16,14 @@ export default function App() {
   const [status, setStatus] = useState<'checking' | 'ok' | 'down'>('checking')
 
   useEffect(() => {
-    health().then(
-      () => setStatus('ok'),
-      () => setStatus('down'),
-    )
+    const check = () =>
+      health().then(
+        () => setStatus('ok'),
+        () => setStatus('down'),
+      )
+    void check()
+    const timer = setInterval(check, 60_000)
+    return () => clearInterval(timer)
   }, [])
 
   const openStock = (s: string) => {

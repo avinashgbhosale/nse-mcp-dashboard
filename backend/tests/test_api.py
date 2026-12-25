@@ -55,6 +55,8 @@ class FakeMcp:
             result = {"protocolVersion": "2025-03-26", "serverInfo": {"name": "fake"}}
         elif method == "notifications/initialized":
             return httpx.Response(202)
+        elif method == "ping":
+            result = {}
         elif method == "tools/list":
             result = {"tools": TOOLS}
         elif method == "tools/call":
@@ -151,3 +153,16 @@ def test_sse_and_plain_text_result(client):
 def test_upstream_down_becomes_502(client, fake):
     fake.down = True
     assert client.get("/api/tools").status_code == 502
+
+
+def test_health_detects_outage_after_startup(client, fake):
+    assert client.get("/api/health").status_code == 200
+    fake.down = True
+    assert client.get("/api/health").status_code == 502
+
+
+def test_stale_tool_list_is_served_during_outage(client, fake):
+    client.get("/api/tools")
+    client.app.state.mcp._tools_fetched_at = -1e9
+    fake.down = True
+    assert client.get("/api/tools").json()["count"] == 3

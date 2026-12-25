@@ -187,6 +187,11 @@ class McpClient:
         await self._ensure_initialized()
         return self.server_info
 
+    async def ping(self) -> dict[str, Any]:
+        """Round-trip to the server, so an outage after start-up is detected."""
+        await self.request("ping")
+        return self.server_info
+
     async def list_tools(self, *, refresh: bool = False) -> list[dict[str, Any]]:
         fresh = time.monotonic() - self._tools_fetched_at < self._tools_cache_seconds
         if self._tools is not None and fresh and not refresh:
@@ -197,12 +202,18 @@ class McpClient:
                 return self._tools
             tools: list[dict[str, Any]] = []
             cursor: str | None = None
-            while True:
-                result = await self.request("tools/list", {"cursor": cursor} if cursor else {})
-                tools.extend(result.get("tools", []))
-                cursor = result.get("nextCursor")
-                if not cursor:
-                    break
+            try:
+                while True:
+                    result = await self.request("tools/list", {"cursor": cursor} if cursor else {})
+                    tools.extend(result.get("tools", []))
+                    cursor = result.get("nextCursor")
+                    if not cursor:
+                        break
+            except McpError:
+                # Keep serving the last known list rather than failing every route.
+                if self._tools is not None and not refresh:
+                    return self._tools
+                raise
             self._tools = tools
             self._tools_fetched_at = time.monotonic()
             return tools

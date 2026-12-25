@@ -61,7 +61,7 @@ export function SymbolInput({
         <ul className="suggestions">
           {matches.map((s) => (
             <li key={s}>
-              <button type="button" onMouseDown={() => pick(s)}>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => pick(s)}>
                 {s}
               </button>
             </li>

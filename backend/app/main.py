@@ -88,7 +88,7 @@ async def _find_tool(mcp: McpClient, name: str) -> dict[str, Any]:
 @app.get("/api/health")
 async def health(mcp: Mcp) -> dict[str, Any]:
     try:
-        server = await mcp.initialize()
+        server = await mcp.ping()
     except McpError as exc:
         raise _upstream_error(exc) from exc
     return {"status": "ok", "mcp_url": settings.mcp_url, "mcp_server": server}

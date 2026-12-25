@@ -52,6 +52,8 @@ export function Market({ onStock, onIndex }: Props) {
         {day && <span className="muted">Showing data for {day}</span>}
       </div>
 
+      {mood.data?.warning && <p className="error">{mood.data.warning}</p>}
+
       <Card title="Market mood">
         <Loaded state={mood}>
           {(m) => (

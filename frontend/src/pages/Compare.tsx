@@ -24,7 +24,7 @@ function ReturnBars({ rows }: { rows: { name: string; return_pct: number }[] }) 
             contentStyle={{ background: '#111827', border: '1px solid #263043', borderRadius: 8 }}
             formatter={(v) => [`${num(v)}%`, 'Return']}
           />
-          <Bar dataKey="return_pct" radius={4}>
+          <Bar dataKey="return_pct" radius={4} isAnimationActive={false}>
             {rows.map((r) => (
               <Cell key={r.name} fill={r.return_pct >= 0 ? '#22c55e' : '#ef4444'} />
             ))}
@@ -38,13 +38,23 @@ function ReturnBars({ rows }: { rows: { name: string; return_pct: number }[] }) 
 /** Returns are unadjusted, so flag splits/bonuses that fall inside the compared window. */
 function ActionFlag({ symbol, from, to }: { symbol: string; from: string; to: string }) {
   const actions = useTool('get_corporate_actions', { symbol, fromDate: from, toDate: to })
-  const distorting = (actions.data?.actions ?? []).filter((a: any) => a.adjustmentFactor !== 1)
+  const distorting = (actions.data?.actions ?? []).filter(
+    (a: any) => typeof a.adjustmentFactor === 'number' && a.adjustmentFactor !== 1,
+  )
   if (!distorting.length) return <span className="muted">—</span>
   return (
     <span className="error">
       {distorting.map((a: any) => `${a.actionType} ${a.exDate}`).join(', ')} — return is distorted
     </span>
   )
+}
+
+/** The compare tools silently drop names they have no data for. */
+function Missing({ asked, found }: { asked: string[]; found: string[] }) {
+  const have = new Set(found.map((s) => s.toLowerCase()))
+  const missing = asked.filter((s) => !have.has(s.toLowerCase()))
+  if (!missing.length) return null
+  return <p className="error">No data for {missing.join(', ')} in this period.</p>
 }
 
 function Chips({ items, onRemove }: { items: string[]; onRemove: (item: string) => void }) {
@@ -106,6 +116,7 @@ export function Compare() {
           <Loaded state={stocks}>
             {(d) => (
               <>
+                <Missing asked={symbols} found={(d.stocks ?? []).map((s: any) => s.symbol)} />
                 <ReturnBars rows={(d.stocks ?? []).map((s: any) => ({ name: s.symbol, return_pct: s.return_pct }))} />
                 <Table
                   rows={d.stocks ?? []}
@@ -149,6 +160,7 @@ export function Compare() {
           <Loaded state={idx}>
             {(d) => (
               <>
+                <Missing asked={indices} found={(d.indices ?? []).map((s: any) => s.index)} />
                 <ReturnBars rows={(d.indices ?? []).map((s: any) => ({ name: s.index, return_pct: s.return_pct }))} />
                 <Table
                   rows={d.indices ?? []}
