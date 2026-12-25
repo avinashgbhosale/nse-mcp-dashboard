@@ -117,7 +117,11 @@ export function Compare() {
             {(d) => (
               <>
                 <Missing asked={symbols} found={(d.stocks ?? []).map((s: any) => s.symbol)} />
-                <ReturnBars rows={(d.stocks ?? []).map((s: any) => ({ name: s.symbol, return_pct: s.return_pct }))} />
+                <ReturnBars
+                  rows={(d.stocks ?? [])
+                    .filter((s: any) => !(s.trading_days < 2))
+                    .map((s: any) => ({ name: s.symbol, return_pct: s.return_pct }))}
+                />
                 <Table
                   rows={d.stocks ?? []}
                   columns={[
@@ -126,6 +130,18 @@ export function Compare() {
                     { header: 'End', cell: (r: any) => num(r.end_price), numeric: true },
                     { header: 'Return', cell: (r: any) => <Pct value={r.return_pct} />, numeric: true },
                     { header: 'Max drawdown', cell: (r: any) => `${num(r.max_drawdown)}%`, numeric: true },
+                    {
+                      header: 'Trading days',
+                      cell: (r: any) => {
+                        const full = Math.max(...(d.stocks ?? []).map((s: any) => s.trading_days ?? 0))
+                        return r.trading_days < full * 0.9 ? (
+                          <span className="error">{num(r.trading_days)} of {num(full)} — partial period</span>
+                        ) : (
+                          num(r.trading_days)
+                        )
+                      },
+                      numeric: true,
+                    },
                     {
                       header: 'Splits / bonuses in period',
                       cell: (r: any) => <ActionFlag symbol={r.symbol} from={d.from_date} to={d.to_date} />,

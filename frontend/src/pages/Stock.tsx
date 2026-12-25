@@ -7,6 +7,8 @@ import { Card, Loaded, Pct, Segmented, Stat, Table } from '../ui'
 
 const MONTHS = [1, 3, 6, 12] as const
 const iso = (d: Date) => d.toISOString().slice(0, 10)
+const localIso = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
 function lastFiveYears() {
   const to = new Date()
@@ -33,7 +35,11 @@ async function fetchHistory(symbol: string, months: number): Promise<Bar[]> {
     if (!chunk.next_end_date || !chunk.data?.length) break
     endDate = chunk.next_end_date
   }
-  return rows
+  // Each chunk starts three months before the previous cursor, so the pages overshoot the window.
+  const cutoff = new Date()
+  cutoff.setMonth(cutoff.getMonth() - months)
+  const from = localIso(cutoff)
+  return rows.filter((r) => r.date >= from)
 }
 
 function useHistory(symbol: string, months: number): ToolState<Bar[]> {

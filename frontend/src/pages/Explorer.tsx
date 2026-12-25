@@ -14,7 +14,8 @@ function toArgs(tool: ToolInfo, values: Record<string, string>): Args {
       if (items.length) args[name] = items
     } else if (spec.type === 'boolean') {
       if (raw !== '') args[name] = raw === 'true'
-    } else if (raw !== '') {
+    } else if (raw !== '' || tool.input_schema.required?.includes(name)) {
+      // An empty string is a valid value for a required text field (e.g. an empty index filter).
       args[name] = raw
     }
   }
@@ -47,7 +48,10 @@ export function Explorer() {
   const run = async () => {
     if (!tool) return
     const id = ++runId.current
-    const missing = (tool.input_schema.required ?? []).filter((name) => !(values[name] ?? '').trim())
+    const props = tool.input_schema.properties ?? {}
+    const missing = (tool.input_schema.required ?? []).filter(
+      (name) => props[name]?.type !== 'string' && !(values[name] ?? '').trim(),
+    )
     if (missing.length) {
       setResult({ ok: false, text: `Required: ${missing.join(', ')}` })
       return

@@ -70,16 +70,16 @@ def _upstream_error(exc: McpError) -> HTTPException:
     return HTTPException(502, str(exc))
 
 
-async def _exposed_tools(mcp: McpClient) -> list[dict[str, Any]]:
+async def _exposed_tools(mcp: McpClient, *, allow_stale: bool = True) -> list[dict[str, Any]]:
     try:
-        tools = await mcp.list_tools()
+        tools = await mcp.list_tools(allow_stale=allow_stale)
     except McpError as exc:
         raise _upstream_error(exc) from exc
     return [t for t in tools if _is_exposed(t)]
 
 
-async def _find_tool(mcp: McpClient, name: str) -> dict[str, Any]:
-    for tool in await _exposed_tools(mcp):
+async def _find_tool(mcp: McpClient, name: str, *, allow_stale: bool = True) -> dict[str, Any]:
+    for tool in await _exposed_tools(mcp, allow_stale=allow_stale):
         if tool["name"] == name:
             return tool
     raise HTTPException(404, f"Unknown tool: {name}")
@@ -112,7 +112,8 @@ async def call_tool(
     arguments: Annotated[dict[str, Any], Body()] = {},  # noqa: B006
 ) -> dict[str, Any]:
     """Call an NSE MCP tool. The request body is the tool's arguments object."""
-    tool = await _find_tool(mcp, name)
+    # No stale catalogue here: if the upstream is down the call would only time out a second time.
+    tool = await _find_tool(mcp, name, allow_stale=False)
     validator = Draft202012Validator(tool.get("inputSchema", {}))
     errors = [
         {"field": "/".join(str(p) for p in e.path) or None, "message": e.message}

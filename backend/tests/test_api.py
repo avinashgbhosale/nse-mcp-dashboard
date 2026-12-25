@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -40,10 +41,25 @@ TOOLS = [
 ]
 
 
+class NeverEndingStream(httpx.AsyncByteStream):
+    """Delivers one event, then behaves like a stream the server never closes."""
+
+    def __init__(self, event: str):
+        self.event = event
+
+    async def __aiter__(self):
+        yield self.event.encode()
+        raise AssertionError("client kept reading after the matching event")
+
+
 class FakeMcp:
     def __init__(self):
         self.calls = []
         self.down = False
+        self.reject_notification = False
+        self.open_stream = False
+        self.sessions = 0
+        self.expired = set()
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -51,10 +67,14 @@ class FakeMcp:
         msg = json.loads(request.content)
         self.calls.append(msg)
         method, rid = msg["method"], msg.get("id")
+        if request.headers.get("mcp-session-id") in self.expired:
+            return httpx.Response(404)
         if method == "initialize":
-            result = {"protocolVersion": "2025-03-26", "serverInfo": {"name": "fake"}}
+            self.sessions += 1
+            body = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2025-03-26", "serverInfo": {"name": "fake"}}}
+            return httpx.Response(200, json=body, headers={"mcp-session-id": f"s{self.sessions}"})
         elif method == "notifications/initialized":
-            return httpx.Response(202)
+            return httpx.Response(500 if self.reject_notification else 202)
         elif method == "ping":
             result = {}
         elif method == "tools/list":
@@ -65,11 +85,11 @@ class FakeMcp:
                 result = {"content": [{"type": "text", "text": "NullPointerException"}], "isError": True}
             elif name == "plain":
                 body = {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": "hello"}]}}
-                return httpx.Response(
-                    200,
-                    headers={"content-type": "text/event-stream"},
-                    text=f"event: message\ndata: {json.dumps(body)}\n\n",
-                )
+                event = f"event: message\ndata: {json.dumps(body)}\n\n"
+                headers = {"content-type": "text/event-stream"}
+                if self.open_stream:
+                    return httpx.Response(200, headers=headers, stream=NeverEndingStream(event))
+                return httpx.Response(200, headers=headers, text=event)
             else:
                 text = json.dumps({"echo": msg["params"]["arguments"]})
                 result = {"content": [{"type": "text", "text": text}], "isError": False}
@@ -166,3 +186,55 @@ def test_stale_tool_list_is_served_during_outage(client, fake):
     client.app.state.mcp._tools_fetched_at = -1e9
     fake.down = True
     assert client.get("/api/tools").json()["count"] == 3
+
+
+def test_tool_call_fails_fast_when_catalogue_refresh_fails(client, fake):
+    client.get("/api/tools")
+    client.app.state.mcp._tools_fetched_at = -1e9
+    fake.down = True
+    before = len(fake.calls)
+    assert client.post("/api/tools/moving_average", json={"symbol": "TCS", "days": 20}).status_code == 502
+    assert len(fake.calls) == before
+
+
+def test_rejected_handshake_is_retried(client, fake):
+    fake.reject_notification = True
+    assert client.get("/api/health").status_code == 502
+    fake.reject_notification = False
+    assert client.get("/api/health").status_code == 200
+    assert fake.sessions == 2
+
+
+def test_sse_result_returned_while_stream_stays_open(client, fake):
+    fake.open_stream = True
+    assert client.post("/api/tools/plain", json={}).json()["data"] == "hello"
+
+
+def test_expired_session_is_renewed(client, fake):
+    client.get("/api/tools")
+    fake.expired.add("s1")
+    assert client.post("/api/tools/plain", json={}).json()["data"] == "hello"
+    assert fake.sessions == 2
+
+
+def test_late_404_for_old_session_keeps_the_new_one(fake):
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if json.loads(request.content)["method"] == "ping" and not gate.is_set():
+                await gate.wait()
+            return fake(request)
+
+        mcp = McpClient("http://mcp.test/mcp", transport=httpx.MockTransport(handler))
+        await mcp.initialize()
+        fake.expired.add("s1")
+        slow = asyncio.create_task(mcp.request("ping"))  # sent with s1, answered late
+        await asyncio.sleep(0.01)
+        assert await mcp.call_tool("plain", {}) == "hello"  # renews to s2
+        gate.set()
+        await slow
+        assert mcp._session_id == "s2" and fake.sessions == 2
+        await mcp.aclose()
+
+    asyncio.run(scenario())

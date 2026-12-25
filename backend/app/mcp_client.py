@@ -27,6 +27,10 @@ class McpTimeoutError(McpTransportError):
     pass
 
 
+class McpSessionExpiredError(McpTransportError):
+    pass
+
+
 class McpRpcError(McpError):
     """The MCP server answered with a JSON-RPC error object."""
 
@@ -41,21 +45,29 @@ class McpToolError(McpError):
     """The tool ran but reported isError=true."""
 
 
-def _parse_sse(body: str, request_id: int) -> dict[str, Any]:
-    """Return the JSON-RPC response matching request_id from an SSE body."""
+async def _read_sse(response: httpx.Response, request_id: int) -> dict[str, Any]:
+    """Return the JSON-RPC response matching request_id as soon as its SSE event arrives."""
     data_lines: list[str] = []
-    for line in body.splitlines() + [""]:
+    async for line in response.aiter_lines():
         if line.startswith("data:"):
             data_lines.append(line[5:].lstrip(" "))
         elif not line.strip() and data_lines:
-            try:
-                message = json.loads("\n".join(data_lines))
-            except json.JSONDecodeError:
-                message = None
+            message = _sse_message(data_lines)
             data_lines = []
-            if isinstance(message, dict) and message.get("id") == request_id:
+            if message is not None and message.get("id") == request_id:
                 return message
+    message = _sse_message(data_lines) if data_lines else None
+    if message is not None and message.get("id") == request_id:
+        return message
     raise McpTransportError("MCP server stream ended without a response")
+
+
+def _sse_message(data_lines: list[str]) -> dict[str, Any] | None:
+    try:
+        message = json.loads("\n".join(data_lines))
+    except json.JSONDecodeError:
+        return None
+    return message if isinstance(message, dict) else None
 
 
 def _decode_content(result: dict[str, Any]) -> Any:
@@ -89,6 +101,7 @@ class McpClient:
         self._init_lock = asyncio.Lock()
         self._tools_lock = asyncio.Lock()
         self._initialized = False
+        self._negotiated = False
         self._session_id: str | None = None
         self._protocol_version = PROTOCOL_VERSION
         self.server_info: dict[str, Any] = {}
@@ -107,44 +120,55 @@ class McpClient:
         }
         if self._session_id:
             headers[SESSION_HEADER] = self._session_id
-        if self._initialized:
+        if self._negotiated:
             headers["MCP-Protocol-Version"] = self._protocol_version
         return headers
 
-    async def _post(self, payload: dict[str, Any]) -> httpx.Response:
+    async def _send(
+        self, payload: dict[str, Any]
+    ) -> tuple[int, httpx.Headers, dict[str, Any] | None, str | None]:
+        """POST one message. Returns (status, headers, response message, session id sent).
+
+        An SSE reply is read event by event and the stream is closed at the matching
+        response, so a server that keeps the stream open cannot hold the result back.
+        """
+        request_id = payload.get("id")
+        headers = self._headers()
+        sent_session = headers.get(SESSION_HEADER)
         try:
-            return await self._http.post(self._url, json=payload, headers=self._headers())
+            async with self._http.stream("POST", self._url, json=payload, headers=headers) as response:
+                if response.status_code >= 400 or request_id is None:
+                    return response.status_code, response.headers, None, sent_session
+                if "text/event-stream" in response.headers.get("content-type", ""):
+                    message = await _read_sse(response, request_id)
+                else:
+                    message = json.loads(await response.aread())
+                return response.status_code, response.headers, message, sent_session
         except httpx.TimeoutException as exc:
             raise McpTimeoutError("MCP server timed out") from exc
         except httpx.HTTPError as exc:
             raise McpTransportError(f"MCP server unreachable: {exc}") from exc
-
-    async def _rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        request_id = next(self._ids)
-        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id, "method": method}
-        if params is not None:
-            payload["params"] = params
-        response = await self._post(payload)
-
-        if response.status_code == 404 and self._session_id:
-            # Session expired upstream: the caller re-initializes and retries.
-            self._initialized = False
-            self._session_id = None
-            raise McpTransportError("MCP session expired")
-        if response.status_code >= 400:
-            raise McpTransportError(f"MCP server returned HTTP {response.status_code}")
-
-        if SESSION_HEADER in response.headers:
-            self._session_id = response.headers[SESSION_HEADER]
-
-        content_type = response.headers.get("content-type", "")
-        try:
-            if "text/event-stream" in content_type:
-                message = _parse_sse(response.text, request_id)
-            else:
-                message = response.json()
         except json.JSONDecodeError as exc:
             raise McpTransportError("MCP server returned a non-JSON response") from exc
+
+    async def _rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": next(self._ids), "method": method}
+        if params is not None:
+            payload["params"] = params
+        status, headers, message, sent_session = await self._send(payload)
+
+        if status == 404 and sent_session:
+            # Only drop the session this request used: a newer one may already be in place.
+            if self._session_id == sent_session:
+                self._initialized = False
+                self._negotiated = False
+                self._session_id = None
+            raise McpSessionExpiredError("MCP session expired")
+        if status >= 400:
+            raise McpTransportError(f"MCP server returned HTTP {status}")
+
+        if SESSION_HEADER in headers:
+            self._session_id = headers[SESSION_HEADER]
 
         if not isinstance(message, dict):
             raise McpTransportError("MCP server returned an unexpected response")
@@ -159,27 +183,36 @@ class McpClient:
         async with self._init_lock:
             if self._initialized:
                 return
-            result = await self._rpc(
-                "initialize",
-                {
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "clientInfo": CLIENT_INFO,
-                },
-            )
-            self._protocol_version = result.get("protocolVersion", PROTOCOL_VERSION)
+            self._negotiated = False
+            self._session_id = None
+            try:
+                result = await self._rpc(
+                    "initialize",
+                    {
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "capabilities": {},
+                        "clientInfo": CLIENT_INFO,
+                    },
+                )
+                self._protocol_version = result.get("protocolVersion", PROTOCOL_VERSION)
+                self._negotiated = True
+                status, *_ = await self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                if status >= 400:
+                    raise McpTransportError(f"MCP server rejected the handshake (HTTP {status})")
+            except McpError:
+                self._negotiated = False
+                self._session_id = None
+                raise
             self.server_info = result.get("serverInfo", {})
             self.instructions = result.get("instructions")
+            # Set last, so no request skips the lock before the handshake is complete.
             self._initialized = True
-            await self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         await self._ensure_initialized()
         try:
             return await self._rpc(method, params)
-        except McpTransportError:
-            if self._initialized:
-                raise
+        except McpSessionExpiredError:
             await self._ensure_initialized()
             return await self._rpc(method, params)
 
@@ -192,7 +225,7 @@ class McpClient:
         await self.request("ping")
         return self.server_info
 
-    async def list_tools(self, *, refresh: bool = False) -> list[dict[str, Any]]:
+    async def list_tools(self, *, refresh: bool = False, allow_stale: bool = True) -> list[dict[str, Any]]:
         fresh = time.monotonic() - self._tools_fetched_at < self._tools_cache_seconds
         if self._tools is not None and fresh and not refresh:
             return self._tools
@@ -210,8 +243,8 @@ class McpClient:
                     if not cursor:
                         break
             except McpError:
-                # Keep serving the last known list rather than failing every route.
-                if self._tools is not None and not refresh:
+                # Metadata routes keep the last known list; callers about to run a tool fail fast.
+                if self._tools is not None and allow_stale and not refresh:
                     return self._tools
                 raise
             self._tools = tools
