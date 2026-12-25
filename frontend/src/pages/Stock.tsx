@@ -91,6 +91,19 @@ export function Stock({ symbol, onSymbol }: { symbol: string; onSymbol: (s: stri
   const actions = useTool('get_corporate_actions', { symbol, ...actionWindow })
   const versus = useTool('get_stock_vs_index', { symbol, indexName: benchmark, months, date: 'today' })
 
+  if (quote.data?.quotes?.[0]?.error) {
+    return (
+      <>
+        <div className="toolbar">
+          <SymbolInput onPick={onSymbol} />
+        </div>
+        <p className="error">
+          Symbol not found: {symbol}. Type a company name in the search box to find its NSE symbol.
+        </p>
+      </>
+    )
+  }
+
   return (
     <>
       <div className="toolbar">

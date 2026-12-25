@@ -33,7 +33,10 @@ export async function callTool<T = any>(name: string, args: Args = {}): Promise<
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(args),
   })
-  return (await parse(res)).data
+  const data = (await parse(res)).data
+  // The upstream reports problems such as an unknown symbol as a successful result with an `error` field.
+  if (data && typeof data.error === 'string') throw new Error([data.error, data.hint].filter(Boolean).join('. '))
+  return data
 }
 
 export async function listTools(): Promise<ToolInfo[]> {

@@ -158,7 +158,7 @@ export function Market({ onStock, onIndex }: Props) {
         <Card title="Index movers" extra={<Segmented options={PERIODS} value={period} onChange={setPeriod} />}>
           <Loaded state={indexMovers}>
             {(d) => (
-              <div className="grid two tight">
+              <div className="grid tight">
                 <Table rows={d.gainers ?? []} columns={indexColumns} onRowClick={(r: any) => onIndex(r.index)} />
                 <Table rows={d.losers ?? []} columns={indexColumns} onRowClick={(r: any) => onIndex(r.index)} />
               </div>
