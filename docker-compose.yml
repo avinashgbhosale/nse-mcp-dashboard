@@ -1,0 +1,12 @@
+services:
+  app:
+    build: .
+    image: nse-mcp-dashboard
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      NSE_MCP_URL: ${NSE_MCP_URL:-https://mcp.nseindia.in/bhavcopy/cm/mcp}
+      NSE_MCP_TIMEOUT_SECONDS: ${NSE_MCP_TIMEOUT_SECONDS:-30}
+      NSE_TOOLS_CACHE_SECONDS: ${NSE_TOOLS_CACHE_SECONDS:-600}
+      NSE_ALLOW_MUTATING_TOOLS: ${NSE_ALLOW_MUTATING_TOOLS:-false}
+    restart: unless-stopped

@@ -38,6 +38,18 @@ Or build the UI once and let FastAPI serve everything on http://localhost:8000:
 cd frontend && npm install && npm run build
 ```
 
+### Docker
+
+One image builds the UI and serves it together with the API:
+
+```bash
+docker compose up --build        # http://localhost:8000
+PORT=9000 docker compose up -d   # another host port
+```
+
+Without Compose: `docker build -t nse-mcp-dashboard . && docker run -p 8000:8000 nse-mcp-dashboard`.
+The `NSE_*` settings below can be passed as environment variables.
+
 ## API
 
 | Method | Path | Description |
