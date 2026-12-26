@@ -40,11 +40,16 @@ cd frontend && npm install && npm run build
 
 ### Docker
 
-One image builds the UI and serves it together with the API:
+One image builds the UI and serves it together with the API on http://localhost:8000:
 
 ```bash
-docker compose up --build        # http://localhost:8000
-PORT=9000 docker compose up -d   # another host port
+docker compose up --build
+```
+
+To use another host port, run it in the background on port 9000 instead:
+
+```bash
+PORT=9000 docker compose up --build -d
 ```
 
 Without Compose: `docker build -t nse-mcp-dashboard . && docker run -p 8000:8000 nse-mcp-dashboard`.
