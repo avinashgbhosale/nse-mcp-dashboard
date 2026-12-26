@@ -55,6 +55,20 @@ PORT=9000 docker compose up --build -d
 Without Compose: `docker build -t nse-mcp-dashboard . && docker run -p 8000:8000 nse-mcp-dashboard`.
 The `NSE_*` settings below can be passed as environment variables.
 
+### Port already in use
+
+If port 8000 is taken, stop whatever is listening on it (macOS and Linux):
+
+```bash
+lsof -ti tcp:8000 | xargs kill -9
+```
+
+If it is the Docker container, stop it with:
+
+```bash
+docker compose down
+```
+
 ## API
 
 | Method | Path | Description |
